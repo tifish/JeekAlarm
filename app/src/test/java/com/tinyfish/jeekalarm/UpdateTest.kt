@@ -162,4 +162,38 @@ class UpdateTest {
         assertEquals("10 KB", UpdateParser.formatFileSize(10 * 1024))
         assertEquals("5.5 MB", UpdateParser.formatFileSize((5.5 * 1024 * 1024).toLong()))
     }
+
+    @Test
+    fun fromUpdateInfoMapsManifestFieldsAndFallbackUrls() {
+        val digestHex = "b".repeat(64)
+        val info = com.jeektools.update.UpdateInfo(
+            versionCode = 240,
+            versionName = "v240",
+            notes = "- Unified CNB mirror",
+            apkUrl = "https://cnb.cool/tifish-dev/JeekAlarm/-/releases/download/latest/JeekAlarm-android.apk",
+            sizeBytes = 6_000_000L,
+            sha256 = digestHex,
+            fallbackApkUrls = listOf(
+                "https://github.com/tifish/JeekAlarm/releases/download/latest/JeekAlarm-android.apk",
+                "http://insecure.example.com/bad.apk",
+            ),
+        )
+
+        val release = UpdateParser.fromUpdateInfo(
+            info = info,
+            apkFileName = "JeekAlarm-android.apk",
+            fallbackHtmlUrl = "https://github.com/tifish/JeekAlarm/releases/tag/latest",
+        )
+        assertEquals(240, release.versionCode)
+        assertEquals("240", release.versionName)
+        assertEquals("v240", release.tagName)
+        assertEquals("- Unified CNB mirror", release.releaseNotes)
+        assertNotNull(release.apkAsset)
+        assertEquals("JeekAlarm-android.apk", release.apkAsset!!.name)
+        assertEquals(digestHex, release.apkAsset!!.sha256)
+        assertEquals(
+            listOf("https://github.com/tifish/JeekAlarm/releases/download/latest/JeekAlarm-android.apk"),
+            release.apkAsset!!.fallbackDownloadUrls,
+        )
+    }
 }

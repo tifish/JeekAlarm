@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -9,13 +11,14 @@ kotlin {
     jvmToolchain(21)
 }
 
-val gitCommitCount: Int = runCatching {
-    providers.exec {
-        workingDir = rootProject.projectDir
-        commandLine("git", "rev-list", "--count", "HEAD")
-        isIgnoreExitValue = true
-    }.standardOutput.asText.map { it.trim().toIntOrNull() ?: 1 }.get()
-}.getOrDefault(1).coerceAtLeast(1)
+val gitCommitCount: Int = (findProperty("versionCodeOverride") as String?)?.toIntOrNull()
+    ?: runCatching {
+        providers.exec {
+            workingDir = rootProject.projectDir
+            commandLine("git", "rev-list", "--count", "HEAD")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.map { it.trim().toIntOrNull() ?: 1 }.get()
+    }.getOrDefault(1).coerceAtLeast(1)
 
 android {
     namespace = "com.tinyfish.jeekalarm"
@@ -26,15 +29,41 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = gitCommitCount
-        versionName = gitCommitCount.toString()
+        versionName = "v$gitCommitCount"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Release signing comes from CI environment variables (JEEK_STOREFILE / JEEK_STOREPASSWORD /
+    // JEEK_KEYALIAS / JEEK_KEYPASSWORD) or the shared ../signing.properties next to the repositories.
+    val envStoreFile = System.getenv("JEEK_STOREFILE")?.takeIf { it.isNotBlank() }
+    val signingFile = rootProject.file("../signing.properties")
+    if (envStoreFile != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(envStoreFile)
+                storePassword = System.getenv("JEEK_STOREPASSWORD")
+                keyAlias = System.getenv("JEEK_KEYALIAS")
+                keyPassword = System.getenv("JEEK_KEYPASSWORD")
+            }
+        }
+    } else if (signingFile.exists()) {
+        val signing = Properties().apply { signingFile.inputStream().use { load(it) } }
+        signingConfigs {
+            create("release") {
+                storeFile = signingFile.parentFile.resolve(signing.getProperty("STORE_FILE"))
+                storePassword = signing.getProperty("STORE_PASSWORD")
+                keyAlias = signing.getProperty("KEY_ALIAS")
+                keyPassword = signing.getProperty("KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -52,6 +81,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":jeektools-update"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

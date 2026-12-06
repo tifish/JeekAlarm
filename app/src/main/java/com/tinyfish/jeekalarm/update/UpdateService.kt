@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import com.jeektools.update.ManifestClient
+import com.jeektools.update.UpdateSources
 import com.tinyfish.jeekalarm.BuildConfig
 import com.tinyfish.jeekalarm.PermissionsService
 import com.tinyfish.jeekalarm.R
@@ -23,6 +25,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -36,18 +41,31 @@ import java.security.MessageDigest
 
 object UpdateService {
     private const val TAG = "UpdateService"
-    private const val GitHubOwner = "tifish"
-    private const val GitHubRepo = "JeekAlarm"
-    private const val LatestReleaseApiUrl = "https://api.github.com/repos/$GitHubOwner/$GitHubRepo/releases/latest"
-    const val ReleasesPageUrl = "https://github.com/$GitHubOwner/$GitHubRepo/releases/latest"
+    private const val GitHubRepo = "tifish/JeekAlarm"
+    private const val CnbRepo = "tifish-dev/JeekAlarm"
+    private const val ReleaseTag = "latest"
+    private const val ManifestFileName = "android-latest.json"
+    private const val ApkFileName = "JeekAlarm-android.apk"
+    const val ReleasesPageUrl = "https://github.com/$GitHubRepo/releases/tag/$ReleaseTag"
+
+    private val Sources = UpdateSources.forGitHubAndCnb(
+        githubRepo = GitHubRepo,
+        cnbRepo = CnbRepo,
+        releaseTag = ReleaseTag,
+        manifestFileName = ManifestFileName,
+        apkFileName = ApkFileName,
+    )
 
     private const val AutoCheckIntervalMs = 24L * 60L * 60L * 1000L
     private const val StaleApkMaxAgeMs = 60L * 60L * 1000L
     private const val MaxRedirects = 5
-    private const val ApiConnectTimeoutMs = 10_000
-    private const val ApiReadTimeoutMs = 15_000
+    private const val ManifestTimeoutMs = 5_000
     private const val DownloadConnectTimeoutMs = 15_000
     private const val DownloadReadTimeoutMs = 30_000
+    private const val ProbeTimeoutMs = 3_000
+    private const val ProbeBytes = 512L * 1024L
+    private const val ProbeMinBytes = 32L * 1024L
+    private const val PreferredHostTtlMs = 7L * 24L * 60L * 60L * 1000L
     private const val ProgressThrottleMs = 100L
     private const val ProgressThrottleBytes = 64L * 1024L
 
@@ -55,6 +73,9 @@ object UpdateService {
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
     private var checkedOnStartup = false
+
+    @Volatile private var preferredHost: String? = null
+    @Volatile private var preferredExpiresAtMs: Long = 0L
 
     val currentVersionName: String
         get() = BuildConfig.VERSION_NAME
@@ -114,7 +135,11 @@ object UpdateService {
                 is FetchResult.Success -> {
                     SettingsService.lastUpdateCheckTimeMs = System.currentTimeMillis()
                     val release = result.release
-                    if (release != null && AppVersion.isNewer(release.versionName, currentVersionName)) {
+                    val isNewer = release != null && (
+                        if (release.versionCode > 0) release.versionCode > currentVersionCode
+                        else AppVersion.isNewer(release.versionName, currentVersionName)
+                    )
+                    if (release != null && isNewer) {
                         val shouldPrompt = manual || UpdateParser.shouldPromptAutoUpdate(
                             remoteVersion = release.versionName,
                             currentVersion = currentVersionName,
@@ -125,13 +150,6 @@ object UpdateService {
                             showDialog = true
                         }
                     } else if (manual) {
-                        state = UpdateState.UpToDate(checkedManually = true)
-                    }
-                }
-
-                is FetchResult.NoRelease -> {
-                    SettingsService.lastUpdateCheckTimeMs = System.currentTimeMillis()
-                    if (manual) {
                         state = UpdateState.UpToDate(checkedManually = true)
                     }
                 }
@@ -326,43 +344,26 @@ object UpdateService {
 
     private sealed interface FetchResult {
         data class Success(val release: ReleaseInfo?) : FetchResult
-        data object NoRelease : FetchResult
         data class Failure(val message: String) : FetchResult
     }
 
-    private fun fetchLatestRelease(): FetchResult {
+    private suspend fun fetchLatestRelease(): FetchResult {
         val localized = App.localizedContext()
-        var connection: HttpURLConnection? = null
         return try {
-            connection = openHttpsConnection(
-                url = LatestReleaseApiUrl,
-                connectTimeoutMs = ApiConnectTimeoutMs,
-                readTimeoutMs = ApiReadTimeoutMs,
-                headers = mapOf(
-                    "Accept" to "application/vnd.github+json",
-                    "X-GitHub-Api-Version" to "2022-11-28",
-                    "User-Agent" to "JeekAlarm/$currentVersionName",
-                ),
+            val info = ManifestClient.fetchLatest(
+                sources = Sources,
+                userAgent = "JeekAlarm/$currentVersionName",
+                timeoutMs = ManifestTimeoutMs,
             )
-            val code = connection.responseCode
-            when (code) {
-                HttpURLConnection.HTTP_OK -> {
-                    val body = connection.inputStream.bufferedReader().use { it.readText() }
-                    val release = UpdateParser.parseGitHubRelease(
-                        responseBody = body,
-                        supportedAbis = Build.SUPPORTED_ABIS.toList(),
+            if (info == null) {
+                FetchResult.Failure(localized.getString(R.string.update_error_network))
+            } else {
+                FetchResult.Success(
+                    UpdateParser.fromUpdateInfo(
+                        info = info,
+                        apkFileName = ApkFileName,
                         fallbackHtmlUrl = ReleasesPageUrl,
                     )
-                    FetchResult.Success(release)
-                }
-
-                HttpURLConnection.HTTP_NOT_FOUND -> FetchResult.NoRelease
-                HttpURLConnection.HTTP_FORBIDDEN, 429 -> FetchResult.Failure(
-                    localized.getString(R.string.update_error_rate_limited)
-                )
-
-                else -> FetchResult.Failure(
-                    localized.getString(R.string.update_error_http, code)
                 )
             }
         } catch (e: CancellationException) {
@@ -372,8 +373,6 @@ object UpdateService {
                 e.message?.takeIf { it.isNotBlank() }
                     ?: localized.getString(R.string.update_error_network)
             )
-        } finally {
-            connection?.disconnect()
         }
     }
 
@@ -394,83 +393,157 @@ object UpdateService {
         val partFile = File(dir, "JeekAlarm-$safeVersion.apk.part")
         val targetFile = File(dir, "JeekAlarm-$safeVersion.apk")
 
-        var connection: HttpURLConnection? = null
-        try {
-            connection = openHttpsConnection(
-                url = asset.downloadUrl,
-                connectTimeoutMs = DownloadConnectTimeoutMs,
-                readTimeoutMs = DownloadReadTimeoutMs,
-                headers = mapOf(
-                    "Accept" to "application/octet-stream",
-                    "User-Agent" to "JeekAlarm/$currentVersionName",
-                ),
-            )
-            val code = connection.responseCode
-            if (code != HttpURLConnection.HTTP_OK) {
-                throw IOException(localized.getString(R.string.update_error_http, code))
-            }
+        val candidates = orderCandidates(
+            (listOf(asset.downloadUrl) + asset.fallbackDownloadUrls)
+                .filter { UpdateParser.isSafeHttpsUrl(it) }
+                .distinct()
+        )
+        if (candidates.isEmpty()) {
+            throw IOException(localized.getString(R.string.update_error_download_failed))
+        }
 
-            val totalBytes = connection.contentLengthLong.takeIf { it > 0L } ?: asset.sizeBytes
-            val sha256Digest = if (asset.sha256 != null) MessageDigest.getInstance("SHA-256") else null
-
-            var downloadedBytes = 0L
-            var lastReportedBytes = 0L
-            var lastReportTimeMs = 0L
-            val buffer = ByteArray(16 * 1024)
-
-            connection.inputStream.use { input ->
-                FileOutputStream(partFile).use { output ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        sha256Digest?.update(buffer, 0, read)
-                        downloadedBytes += read
-
-                        val now = System.currentTimeMillis()
-                        if (now - lastReportTimeMs >= ProgressThrottleMs ||
-                            downloadedBytes - lastReportedBytes >= ProgressThrottleBytes
-                        ) {
-                            lastReportTimeMs = now
-                            lastReportedBytes = downloadedBytes
-                            onProgress(downloadedBytes, totalBytes)
-                        }
-                    }
-                    output.flush()
+        var lastError: Throwable? = null
+        for (candidateUrl in candidates) {
+            partFile.delete()
+            var connection: HttpURLConnection? = null
+            try {
+                connection = openHttpsConnection(
+                    url = candidateUrl,
+                    connectTimeoutMs = DownloadConnectTimeoutMs,
+                    readTimeoutMs = DownloadReadTimeoutMs,
+                    headers = mapOf(
+                        "Accept" to "application/octet-stream",
+                        "User-Agent" to "JeekAlarm/$currentVersionName",
+                    ),
+                )
+                val code = connection.responseCode
+                if (code != HttpURLConnection.HTTP_OK) {
+                    throw IOException(localized.getString(R.string.update_error_http, code))
                 }
-            }
-            onProgress(downloadedBytes, totalBytes)
 
-            if (asset.sizeBytes > 0L && downloadedBytes != asset.sizeBytes) {
-                throw IOException(localized.getString(R.string.update_error_verification_failed))
-            }
+                val totalBytes = connection.contentLengthLong.takeIf { it > 0L } ?: asset.sizeBytes
+                val sha256Digest = if (asset.sha256 != null) MessageDigest.getInstance("SHA-256") else null
 
-            if (asset.sha256 != null && sha256Digest != null) {
-                val actualHash = UpdateParser.toHex(sha256Digest.digest())
-                if (!actualHash.equals(asset.sha256, ignoreCase = true)) {
+                var downloadedBytes = 0L
+                var lastReportedBytes = 0L
+                var lastReportTimeMs = 0L
+                val buffer = ByteArray(64 * 1024)
+
+                connection.inputStream.use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            sha256Digest?.update(buffer, 0, read)
+                            downloadedBytes += read
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportTimeMs >= ProgressThrottleMs ||
+                                downloadedBytes - lastReportedBytes >= ProgressThrottleBytes
+                            ) {
+                                lastReportTimeMs = now
+                                lastReportedBytes = downloadedBytes
+                                onProgress(downloadedBytes, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                onProgress(downloadedBytes, totalBytes)
+
+                if (asset.sizeBytes > 0L && downloadedBytes != asset.sizeBytes) {
                     throw IOException(localized.getString(R.string.update_error_verification_failed))
                 }
-            }
 
-            if (!verifyApkPackage(partFile)) {
-                throw IOException(localized.getString(R.string.update_error_invalid_apk))
-            }
+                if (asset.sha256 != null && sha256Digest != null) {
+                    val actualHash = UpdateParser.toHex(sha256Digest.digest())
+                    if (!actualHash.equals(asset.sha256, ignoreCase = true)) {
+                        throw IOException(localized.getString(R.string.update_error_verification_failed))
+                    }
+                }
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!partFile.renameTo(targetFile)) {
-                partFile.copyTo(targetFile, overwrite = true)
+                if (!verifyApkPackage(partFile)) {
+                    throw IOException(localized.getString(R.string.update_error_invalid_apk))
+                }
+
+                if (targetFile.exists()) targetFile.delete()
+                if (!partFile.renameTo(targetFile)) {
+                    partFile.copyTo(targetFile, overwrite = true)
+                    partFile.delete()
+                }
+                rememberPreferredHost(candidateUrl)
+                return targetFile
+            } catch (e: CancellationException) {
                 partFile.delete()
+                targetFile.delete()
+                throw e
+            } catch (e: Throwable) {
+                partFile.delete()
+                targetFile.delete()
+                lastError = e
+                Log.w(TAG, "Download from $candidateUrl failed, trying next source", e)
+            } finally {
+                connection?.disconnect()
             }
-            return targetFile
-        } catch (e: Throwable) {
-            partFile.delete()
-            targetFile.delete()
-            throw e
+        }
+
+        throw lastError ?: IOException(localized.getString(R.string.update_error_download_failed))
+    }
+
+    private suspend fun orderCandidates(urls: List<String>): List<String> {
+        if (urls.size <= 1) return urls
+        val now = System.currentTimeMillis()
+        val cached = preferredHost?.takeIf { now < preferredExpiresAtMs }
+        if (cached != null && urls.any { hostOf(it) == cached }) {
+            return urls.sortedBy { if (hostOf(it) == cached) 0 else 1 }
+        }
+        val results = coroutineScope {
+            urls.map { url -> async(Dispatchers.IO) { url to probeSpeed(url) } }.awaitAll()
+        }
+        val best = results.filter { it.second > 0.0 }.maxByOrNull { it.second }?.first ?: return urls
+        rememberPreferredHost(best)
+        return urls.sortedBy { if (it == best) 0 else 1 }
+    }
+
+    private fun probeSpeed(url: String): Double {
+        var conn: HttpURLConnection? = null
+        val start = System.nanoTime()
+        return try {
+            conn = openHttpsConnection(
+                url = url,
+                connectTimeoutMs = ProbeTimeoutMs,
+                readTimeoutMs = ProbeTimeoutMs,
+                headers = mapOf("User-Agent" to "JeekAlarm/$currentVersionName"),
+            )
+            if (conn.responseCode !in 200..299) return 0.0
+            var total = 0L
+            val buf = ByteArray(32 * 1024)
+            val deadline = start + ProbeTimeoutMs * 1_000_000L
+            conn.inputStream.use { input ->
+                while (total < ProbeBytes && System.nanoTime() < deadline) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                }
+            }
+            if (total < ProbeMinBytes) 0.0
+            else total / ((System.nanoTime() - start).coerceAtLeast(1_000_000L) / 1e9)
+        } catch (_: Exception) {
+            0.0
         } finally {
-            connection?.disconnect()
+            conn?.disconnect()
         }
     }
+
+    private fun rememberPreferredHost(url: String) {
+        val host = hostOf(url) ?: return
+        preferredHost = host
+        preferredExpiresAtMs = System.currentTimeMillis() + PreferredHostTtlMs
+    }
+
+    private fun hostOf(url: String): String? = runCatching { URL(url).host.lowercase() }.getOrNull()
 
     private fun verifyApkPackage(apkFile: File): Boolean {
         val pm = App.context.packageManager

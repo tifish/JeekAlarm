@@ -33,6 +33,7 @@ data class ApkAsset(
     val downloadUrl: String,
     val sizeBytes: Long,
     val sha256: String? = null,
+    val fallbackDownloadUrls: List<String> = emptyList(),
 )
 
 data class ReleaseInfo(
@@ -43,6 +44,7 @@ data class ReleaseInfo(
     val htmlUrl: String,
     val apkAsset: ApkAsset?,
     val publishedAt: String,
+    val versionCode: Int = 0,
 )
 
 sealed interface UpdateState {
@@ -158,6 +160,31 @@ internal object UpdateParser {
     private val json = Json { ignoreUnknownKeys = true }
     private val KnownAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
     private val Sha256HexRegex = Regex("^[0-9a-fA-F]{64}$")
+
+    fun fromUpdateInfo(
+        info: com.jeektools.update.UpdateInfo,
+        apkFileName: String,
+        fallbackHtmlUrl: String,
+    ): ReleaseInfo {
+        val displayVersion = info.versionName.trim().ifEmpty { "v${info.versionCode}" }
+        val normalizedVersion = AppVersion.normalizeVersionName(displayVersion)
+        return ReleaseInfo(
+            versionName = normalizedVersion,
+            tagName = displayVersion,
+            title = "JeekAlarm $displayVersion",
+            releaseNotes = info.notes.trim(),
+            htmlUrl = fallbackHtmlUrl,
+            apkAsset = ApkAsset(
+                name = apkFileName,
+                downloadUrl = info.apkUrl,
+                sizeBytes = info.sizeBytes.coerceAtLeast(0L),
+                sha256 = info.sha256?.lowercase(Locale.ROOT)?.takeIf { Sha256HexRegex.matches(it) },
+                fallbackDownloadUrls = info.fallbackApkUrls.filter { isSafeHttpsUrl(it) },
+            ),
+            publishedAt = "",
+            versionCode = info.versionCode,
+        )
+    }
 
     fun parseGitHubRelease(
         responseBody: String,

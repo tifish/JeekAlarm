@@ -24,3 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "JeekAlarm"
 include(":app")
+include(":jeektools-update")
+project(":jeektools-update").projectDir = file("JeekTools.Android/update")
