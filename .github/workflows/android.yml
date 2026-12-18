@@ -68,11 +68,12 @@ jobs:
             :app:assembleRelease
 
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: failure()
         with:
           name: android-reports
           path: app/build/reports/
           if-no-files-found: ignore
+          retention-days: 3
 
       - name: Prepare release
         if: env.PUBLISH == 'true'
