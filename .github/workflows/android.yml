@@ -82,7 +82,7 @@ jobs:
           echo "VERSION=$count" >> "$GITHUB_ENV"
           echo "DISPLAY_VERSION=v$count" >> "$GITHUB_ENV"
           cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/JeekAlarm-android.apk"
-          last=$(python3 "$RUNNER_TEMP/JeekTools.NET/Update/scripts/write-update-manifest.py" read-commit \
+          last=$(python3 "$RUNNER_TEMP/JeekTools.NET/tools/release/scripts/write-update-manifest.py" read-commit \
             --url "https://github.com/tifish/JeekAlarm/releases/download/latest/android-latest.json" \
             --url "https://cnb.cool/tifish-dev/JeekAlarm/-/releases/download/latest/android-latest.json" || true)
           if [ -n "$last" ] && git cat-file -e "${last}^{commit}" 2>/dev/null && [ "$last" != "${{ github.sha }}" ]; then
@@ -91,7 +91,7 @@ jobs:
             range="-20"
           fi
           git log --no-merges --pretty='- %s' $range > "$GITHUB_WORKSPACE/release-notes.md"
-          python3 "$RUNNER_TEMP/JeekTools.NET/Update/scripts/write-update-manifest.py" write \
+          python3 "$RUNNER_TEMP/JeekTools.NET/tools/release/scripts/write-update-manifest.py" write \
             --version "$count" \
             --display-version "v$count" \
             --tag latest \
@@ -123,7 +123,7 @@ jobs:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           CNB_REPO: tifish-dev/JeekAlarm
         run: |
-          python3 "$RUNNER_TEMP/JeekTools.NET/Update/scripts/sync-cnb-release.py" \
+          python3 "$RUNNER_TEMP/JeekTools.NET/tools/release/scripts/sync-cnb-release.py" \
             --skip-if-no-token \
             --skip-metadata-if-exists \
             --tag latest \
