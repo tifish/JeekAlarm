@@ -3,7 +3,10 @@ package com.tinyfish.jeekalarm.alarm
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.tinyfish.jeekalarm.schedule.Schedule
 import com.tinyfish.jeekalarm.schedule.ScheduleService
@@ -41,7 +44,8 @@ class AlarmRingingService : Service() {
         // 只更新响铃状态；通知浮层由 UI 层观察 currentAlarmIds 自动弹出。
         // 非测试闹钟连续触发时合并保留未关闭的旧闹钟，避免先前的闹钟（尤其是一次性闹钟）被静默顶掉。
         val activeAlarmIds = NotificationService.setCurrentAlarmIds(alarmIds, isTest = isTest)
-        startForeground(NotificationService.AlarmId, NotificationService.getAlarmNotification(activeAlarmIds))
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+        ServiceCompat.startForeground(this, NotificationService.AlarmId, NotificationService.getAlarmNotification(activeAlarmIds), fgsType)
 
         if (App.isPlaying)
             ScheduleService.stopPlaying()
