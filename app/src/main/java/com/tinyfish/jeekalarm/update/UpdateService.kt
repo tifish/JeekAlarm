@@ -315,9 +315,9 @@ object UpdateService {
     /** 清理上次遗留的过期 APK 缓存文件，避免占用存储。 */
     fun cleanupOldApksAsync() {
         scope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 val dir = updatesCacheDir()
-                if (!dir.exists()) return@runCatching
+                if (!dir.exists()) return@launch
                 val now = System.currentTimeMillis()
                 dir.listFiles()?.forEach { file ->
                     val isPart = file.name.endsWith(".part")
@@ -329,7 +329,7 @@ object UpdateService {
                         file.delete()
                     }
                 }
-            }
+            } catch (_: Throwable) {}
         }
     }
 

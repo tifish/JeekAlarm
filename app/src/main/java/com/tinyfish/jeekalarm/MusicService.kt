@@ -112,7 +112,7 @@ object MusicService {
         } catch (ex: Exception) {
             // prepare 失败是同步抛异常，走不到 OnErrorListener，这里自己复位回 Idle，
             // 否则播放器卡在错误状态，后面的 stop / isPlaying 都会再抛 IllegalStateException。
-            runCatching { mediaPlayerOrNull?.reset() }
+            try { mediaPlayerOrNull?.reset() } catch (_: Throwable) {}
             prepared = false
             pausedByFocusLoss = false
             abandonAudioFocus()
@@ -177,10 +177,10 @@ object MusicService {
 
         if (what == MediaPlayer.MEDIA_ERROR_SERVER_DIED) {
             // 媒体服务进程没了，这个实例救不回来，释放掉等下次播放时重建。
-            runCatching { mediaPlayerOrNull?.release() }
+            try { mediaPlayerOrNull?.release() } catch (_: Throwable) {}
             mediaPlayerOrNull = null
         } else {
-            runCatching { mediaPlayerOrNull?.reset() }
+            try { mediaPlayerOrNull?.reset() } catch (_: Throwable) {}
         }
 
         abandonAudioFocus()

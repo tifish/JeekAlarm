@@ -91,8 +91,8 @@ class UpdateTest {
         assertEquals("- Added auto-update\n- Bug fixes", release.releaseNotes)
         assertNotNull(release.apkAsset)
         assertEquals("JeekAlarm-v1.3.0-release.apk", release.apkAsset!!.name)
-        assertEquals(5242880L, release.apkAsset!!.sizeBytes)
-        assertEquals(digestHex, release.apkAsset!!.sha256)
+        assertEquals(5242880L, release.apkAsset.sizeBytes)
+        assertEquals(digestHex, release.apkAsset.sha256)
     }
 
     @Test
@@ -190,10 +190,10 @@ class UpdateTest {
         assertEquals("- Unified CNB mirror", release.releaseNotes)
         assertNotNull(release.apkAsset)
         assertEquals("JeekAlarm-android.apk", release.apkAsset!!.name)
-        assertEquals(digestHex, release.apkAsset!!.sha256)
+        assertEquals(digestHex, release.apkAsset.sha256)
         assertEquals(
             listOf("https://github.com/tifish/JeekAlarm/releases/download/latest/JeekAlarm-android.apk"),
-            release.apkAsset!!.fallbackDownloadUrls,
+            release.apkAsset.fallbackDownloadUrls,
         )
     }
 }

@@ -82,7 +82,7 @@ data class Schedule(
             ScheduleParser.parseTimeConfig(this)
             isValid = true
         } catch (ex: Exception) {
-            runCatching { Log.e(this.javaClass.name, ex.message ?: "parse error") }
+            try { Log.e(this.javaClass.name, ex.message ?: "parse error") } catch (_: Throwable) {}
             isValid = false
             hours.clear()
             minutes.clear()

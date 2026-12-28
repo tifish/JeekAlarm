@@ -161,7 +161,7 @@ object SettingsService {
     }
 
     fun writeConfigText(fileName: String, text: String) {
-        runCatching {
+        try {
             if (!isContentTree()) {
                 for (file in fileConfigCandidates(fileName)) {
                     val wrote = runCatching {
@@ -178,7 +178,7 @@ object SettingsService {
             App.context.contentResolver.openOutputStream(document.uri, "wt")?.bufferedWriter()?.use {
                 it.write(text)
             }
-        }
+        } catch (_: Throwable) {}
     }
 
     @Serializable
@@ -200,7 +200,7 @@ object SettingsService {
     fun load() {
         cancelPendingSave()
         // Wait for any in-flight background write to finish before reading.
-        runCatching { ioExecutor.submit {}.get() }
+        try { ioExecutor.submit {}.get() } catch (_: Throwable) {}
 
         val text = readConfigText("config.json")
         if (text == null)
@@ -292,6 +292,6 @@ object SettingsService {
 
         cancelPendingSave()
         val snapshot = capturePlainSnapshot()
-        runCatching { ioExecutor.submit { writeSnapshot(snapshot) }.get() }
+        try { ioExecutor.submit { writeSnapshot(snapshot) }.get() } catch (_: Throwable) {}
     }
 }
